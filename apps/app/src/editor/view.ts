@@ -134,10 +134,52 @@ export function centredScroll(slot: Pick<PageSlot, 'top' | 'height'>, viewH: num
   return Math.max(0, Math.round(slot.top + slot.height / 2 - viewH / 2));
 }
 
-/** Scroll offset that keeps the same content point under the viewport centre after a zoom change. */
-export function anchoredScroll(prevScroll: number, viewport: number, prevZoom: number, nextZoom: number): number {
-  const centre = prevScroll + viewport / 2;
-  return Math.max(0, centre * (nextZoom / prevZoom) - viewport / 2);
+/**
+ * Where content offset `y` in layout `from` lands in layout `to` (the same pages at another zoom or width): the same
+ * point on the same page. The padding above the first page and the gaps between pages are fixed px, not scaled, so
+ * scaling the whole offset by the zoom ratio drifts by a gap per page (pages off, deep in a long PDF).
+ */
+export function mapAcrossLayouts(from: readonly PageSlot[], to: readonly PageSlot[], y: number): number {
+  if (!from.length || from.length !== to.length) return y;
+  let i = -1;
+  // the last page starting at or above y (binary search: PDFs run to hundreds of pages)
+  let lo = 0;
+  let hi = from.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (from[mid]!.top <= y) {
+      i = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  if (i < 0) return y - from[0]!.top + to[0]!.top; // in the padding above the first page
+  const a = from[i]!;
+  const b = to[i]!;
+  if (y <= a.top + a.height) return b.top + ((y - a.top) / Math.max(1, a.height)) * b.height;
+  return b.top + b.height + (y - a.top - a.height); // in the gap below the page
+}
+
+/** Width of the scrolled content: the viewport, or the widest page plus margins when zoomed wider than it. */
+export function contentWidth(viewportW: number, slots: readonly Pick<PageSlot, 'width'>[]): number {
+  return Math.max(viewportW, slots.reduce((m, s) => Math.max(m, s.width), 0) + 48);
+}
+
+/**
+ * Scroll offsets (x, y) after a layout change that put content `point` (in layout `from`'s px) at viewport point
+ * `at`. `from` / `to` are the layouts' slots and content widths (pages are centred, so x scales about the middle).
+ */
+export function anchoredScrollXY(
+  from: { slots: readonly PageSlot[]; contentW: number },
+  to: { slots: readonly PageSlot[]; contentW: number },
+  point: { x: number; y: number },
+  at: { x: number; y: number },
+): { x: number; y: number } {
+  const wFrom = from.slots.reduce((m, s) => Math.max(m, s.width), 0);
+  const wTo = to.slots.reduce((m, s) => Math.max(m, s.width), 0);
+  const ratio = wFrom > 0 && wTo > 0 ? wTo / wFrom : 1;
+  const x = to.contentW / 2 + (point.x - from.contentW / 2) * ratio - at.x;
+  const y = mapAcrossLayouts(from.slots, to.slots, point.y) - at.y;
+  return { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) };
 }
 
 export type ToolId = 'pen' | 'highlighter' | 'eraser' | 'lasso' | 'text' | 'laser';

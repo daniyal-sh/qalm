@@ -4,7 +4,7 @@ import { NavigationBar } from 'expo-navigation-bar';
 import { StatusBar } from 'expo-status-bar';
 import { QalmInk, renderThumbnail, type InkRuler } from 'qalm-ink';
 import * as React from 'react';
-import { ActivityIndicator, Image, Platform, ScrollView, StyleSheet, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, Animated, Image, Platform, ScrollView, StyleSheet, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { GestureDetector, usePinchGesture } from 'react-native-gesture-handler';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -58,10 +58,11 @@ import { Thumbnails } from './thumbnails';
 import { CrossPageUndo } from './undoStack';
 import { useLectureEditor } from '../lecture/LectureEditor';
 import {
-  anchoredScroll,
+  anchoredScrollXY,
   baseWidth,
   clampZoom,
   contentHeight,
+  contentWidth,
   currentPageIndex,
   layoutPages,
   mountedRange,
@@ -273,9 +274,15 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
   // ---- layout, scroll and zoom ----
   const [viewport, setViewport] = React.useState({ w: win.width, h: win.height });
   const [zoom, setZoom] = React.useState(1);
-  const [liveScale, setLiveScale] = React.useState(1);
+  // Live zoom (pinch, wheel, the +/- buttons), shown as a transform until it's laid out: the scale is an Animated value
+  // (no editor render per frame); the origin, in content px, is set once per gesture and is null when not zooming.
+  const live = React.useRef(new Animated.Value(1)).current;
+  const [liveOrigin, setLiveOrigin] = React.useState<{ x: number; y: number } | null>(null);
+  // The zoom the toolbar shows meanwhile, in 5% steps (so it re-renders a few times per gesture, not every frame).
+  const [liveZoom, setLiveZoom] = React.useState<number | null>(null);
   const [scrollY, setScrollY] = React.useState(0);
   const vScroll = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const hScroll = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
   // Dock the comments panel beside the page only on wide windows; below that it floats over the page.
   // Decided by window width (not the page viewport, which itself shrinks when the panel docks).
   const dockComments = win.width >= 1100;
@@ -290,7 +297,7 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
   const pdfNotebook = React.useMemo(() => isPdfNotebook(pages), [pages]);
   const totalH = contentHeight(slots, GAP) + 80;
   const widestPx = React.useMemo(() => slots.reduce((m, x) => Math.max(m, x.width), 0), [slots]);
-  const contentW = Math.max(viewport.w, widestPx + 48);
+  const contentW = contentWidth(viewport.w, slots);
   const [first, last] = mountedRange(slots, scrollY, viewport.h, 2);
   const [visFirst, visLast] = mountedRange(slots, scrollY, viewport.h, 0);
   // Only pages near the viewport are rendered at all (placeholders beyond the mounted ones), not one view per page.
@@ -307,34 +314,113 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
   const current = currentPageIndex(slots, scrollY, viewport.h);
   const currentPageId = pages[current]?.id ?? null;
 
-  const commitZoom = React.useCallback(
-    (next: number) => {
-      const z = clampZoom(next);
-      mark('qalm:zoom-commit', z);
-      setLiveScale(1);
-      setZoom((prev) => {
-        if (Math.abs(z - prev) < 1e-3) return prev;
-        const y = anchoredScroll(scrollYRef.current, viewportRef.current.h, prev, z);
-        requestAnimationFrame(() => vScroll.current?.scrollTo({ y, animated: false }));
-        return z;
-      });
-    },
-    [],
-  );
   const scrollYRef = React.useRef(0);
+  const scrollXRef = React.useRef(0);
+  // The page area's top-left in the window (kept from its measure, below), for the pointer's place in it.
+  const areaOriginRef = React.useRef({ x: 0, y: 0 });
   const viewportRef = React.useRef(viewport);
   viewportRef.current = viewport;
   const zoomRef = React.useRef(zoom);
   zoomRef.current = zoom;
-  // When the page width changes (the page sidebar opens or closes, the window resizes), keep the same place in view.
-  const prevBase = React.useRef(base);
-  React.useEffect(() => {
-    const prev = prevBase.current;
-    prevBase.current = base;
-    if (prev === base) return;
-    const y = anchoredScroll(scrollYRef.current, viewportRef.current.h, prev, base);
-    requestAnimationFrame(() => vScroll.current?.scrollTo({ y, animated: false }));
-  }, [base]);
+  const baseRef = React.useRef(base);
+  baseRef.current = base;
+  /** Scroll both ways at once, keeping the refs in step without waiting for the scroll events. */
+  const scrollBoth = React.useCallback((x: number, y: number) => {
+    scrollXRef.current = x;
+    scrollYRef.current = y;
+    hScroll.current?.scrollTo({ x, animated: false });
+    vScroll.current?.scrollTo({ y, animated: false });
+  }, []);
+
+  /**
+   * The zoom gesture under way: the viewport point it zooms about (the pinch's focal point, the pointer, or the
+   * centre) and the transform origin (content px) it is shown with.
+   */
+  const zoomAnchor = React.useRef<{ at: { x: number; y: number }; origin: { x: number; y: number } } | null>(null);
+  const beginZoom = React.useCallback(
+    (at?: { x: number; y: number }) => {
+      if (zoomAnchor.current) return;
+      const v = viewportRef.current;
+      const a = at ? { x: Math.min(v.w, Math.max(0, at.x)), y: Math.min(v.h, Math.max(0, at.y)) } : { x: v.w / 2, y: v.h / 2 };
+      const origin = { x: scrollXRef.current + a.x, y: scrollYRef.current + a.y };
+      zoomAnchor.current = { at: a, origin };
+      live.setValue(1);
+      setLiveOrigin(origin);
+    },
+    [live],
+  );
+  const showZoom = React.useCallback(
+    (z: number) => {
+      live.setValue(z / zoomRef.current);
+      setLiveZoom(Math.round(z * 20) / 20);
+    },
+    [live],
+  );
+  /** Drop a live zoom without laying it out (presentation sets its own zoom). */
+  const cancelLiveZoom = () => {
+    zoomAnchor.current = null;
+    live.setValue(1);
+    setLiveOrigin(null);
+    setLiveZoom(null);
+  };
+
+  // What is on screen (updated after each layout), to map the scroll position from when the next layout lands.
+  const shownLayout = React.useRef({ slots, contentW, base });
+  // The scroll to apply with the zoom being laid out, before it paints (else a frame at the old offset: flicker).
+  const pendingZoomScroll = React.useRef<{ x: number; y: number } | null>(null);
+  const commitZoom = React.useCallback(
+    (next: number) => {
+      const z = clampZoom(next);
+      mark('qalm:zoom-commit', z);
+      const anchor = zoomAnchor.current;
+      zoomAnchor.current = null;
+      const prev = zoomRef.current;
+      setLiveZoom(null);
+      if (Math.abs(z - prev) < 1e-3) {
+        live.setValue(1);
+        setLiveOrigin(null);
+        return;
+      }
+      const v = viewportRef.current;
+      const at = anchor?.at ?? { x: v.w / 2, y: v.h / 2 };
+      // The content point under `at` now, seen through the live transform (even if the page scrolled meanwhile).
+      const s = z / prev;
+      const o = anchor?.origin ?? { x: scrollXRef.current + at.x, y: scrollYRef.current + at.y };
+      const point = { x: o.x + (scrollXRef.current + at.x - o.x) / s, y: o.y + (scrollYRef.current + at.y - o.y) / s };
+      const toSlots = layoutPages(pagesNow.current, baseRef.current, z, GAP, 96);
+      const toW = contentWidth(v.w, toSlots);
+      const xy = anchoredScrollXY(shownLayout.current, { slots: toSlots, contentW: toW }, point, at);
+      const y = Math.min(xy.y, Math.max(0, contentHeight(toSlots, GAP) + 80 - v.h));
+      const x = Math.min(xy.x, Math.max(0, toW - v.w));
+      pendingZoomScroll.current = { x, y };
+      scrollYRef.current = y;
+      scrollXRef.current = x;
+      // One render: the new zoom, the pages mounted where it will be scrolled to, and no transform.
+      setScrollY(y);
+      setLiveOrigin(null);
+      setZoom(z);
+    },
+    [live],
+  );
+  // A new layout (a zoom, or a new page width when the sidebar opens or the window resizes): scroll to keep the same
+  // place in view, before it paints.
+  React.useLayoutEffect(() => {
+    const prev = shownLayout.current;
+    shownLayout.current = { slots, contentW, base };
+    const p = pendingZoomScroll.current;
+    if (p) {
+      pendingZoomScroll.current = null;
+      live.setValue(1);
+      scrollBoth(p.x, p.y);
+      return;
+    }
+    if (prev.base === base || prev.slots.length !== slots.length) return;
+    const v = viewportRef.current;
+    const at = { x: v.w / 2, y: v.h / 2 };
+    const xy = anchoredScrollXY(prev, { slots, contentW }, { x: scrollXRef.current + at.x, y: scrollYRef.current + at.y }, at);
+    scrollBoth(xy.x, xy.y);
+    setScrollY(xy.y);
+  }, [slots, contentW, base, live, scrollBoth]);
 
   // Presentation (below): the page index shown, or null. Declared before the pinch: its callbacks become worklets that
   // capture what they use when the editor renders.
@@ -350,14 +436,26 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
   pagesNow.current = pages;
   const presentRef = React.useRef(presentAt);
   presentRef.current = presentAt;
+  // The wheel / button zoom waiting to be laid out (below); declared here, the pinch cancels it.
+  const zoomTarget = React.useRef<number | null>(null);
+  const zoomTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const pinchScale = React.useRef(1);
   const pinch = usePinchGesture({
     runOnJS: true,
     disableReanimated: true,
+    onActivate: (e) => {
+      if (presentRef.current !== null) return;
+      // A wheel / button zoom not laid out yet: the pinch carries on from it.
+      if (zoomTimer.current) clearTimeout(zoomTimer.current);
+      zoomTimer.current = null;
+      zoomTarget.current = null;
+      pinchScale.current = 1;
+      beginZoom({ x: e.focalX, y: e.focalY });
+    },
     onUpdate: (e) => {
       if (presentRef.current !== null) return; // presenting: the page stays fitted
       pinchScale.current = e.scale;
-      setLiveScale(clampZoom(zoomRef.current * e.scale) / zoomRef.current);
+      showZoom(clampZoom(zoomRef.current * e.scale));
     },
     onDeactivate: () => {
       if (presentRef.current === null) commitZoom(zoomRef.current * pinchScale.current);
@@ -365,16 +463,16 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
   });
 
   /**
-   * Zoom to `target` soon: shown at once as a transform, laid out once the input pauses. Each layout re-records every
-   * mounted page at the new width (100–500 ms on ink-heavy pages), so a burst of ±-clicks or wheel ticks lays out once.
+   * Zoom to `target` soon, about viewport point `at` (default the centre): shown at once as a transform, laid out once
+   * the input pauses. Each layout re-records every mounted page at the new width (100–500 ms on ink-heavy pages), so
+   * a burst of ±-clicks or wheel ticks lays out once.
    */
-  const zoomTarget = React.useRef<number | null>(null);
-  const zoomTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const zoomSoon = React.useCallback(
-    (target: number, delayMs = 180) => {
+    (target: number, delayMs = 180, at?: { x: number; y: number }) => {
       const z = clampZoom(target);
       zoomTarget.current = z;
-      setLiveScale(z / zoomRef.current);
+      beginZoom(at);
+      showZoom(z);
       if (zoomTimer.current) clearTimeout(zoomTimer.current);
       zoomTimer.current = setTimeout(() => {
         zoomTimer.current = null;
@@ -382,7 +480,7 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
         commitZoom(z);
       }, delayMs);
     },
-    [commitZoom],
+    [commitZoom, beginZoom, showZoom],
   );
   React.useEffect(() => () => void (zoomTimer.current && clearTimeout(zoomTimer.current)), []);
 
@@ -393,7 +491,9 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
       if (!ev.ctrlKey && !ev.metaKey) return;
       ev.preventDefault();
       if (presentRef.current !== null) return; // presenting: the page stays fitted (and the browser doesn't zoom)
-      zoomSoon((zoomTarget.current ?? zoomRef.current) * Math.exp(-ev.deltaY * 0.01));
+      // About the pointer, like the browser's own zoom (the area's origin is in window coordinates, as clientX/Y are).
+      const o = areaOriginRef.current;
+      zoomSoon((zoomTarget.current ?? zoomRef.current) * Math.exp(-ev.deltaY * 0.01), 180, { x: ev.clientX - o.x, y: ev.clientY - o.y });
     };
     window.addEventListener('wheel', onWheel, { passive: false });
     return () => window.removeEventListener('wheel', onWheel);
@@ -756,6 +856,7 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
   const [rulerPose, setRulerPose] = React.useState<RulerPose | null>(null);
   const areaRef = React.useRef<React.ComponentRef<typeof View>>(null);
   const [areaOrigin, setAreaOrigin] = React.useState({ x: 0, y: 0 });
+  areaOriginRef.current = areaOrigin;
   const measureArea = React.useCallback(() => {
     areaRef.current?.measureInWindow((x, y) => setAreaOrigin((o) => (o.x === x && o.y === y ? o : { x, y })));
   }, []);
@@ -786,7 +887,7 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
     if (!saved) return;
     setTool(saved.tool);
     if (!saved.fullscreen) setFullscreen(false);
-    setLiveScale(1);
+    cancelLiveZoom();
     setZoom(clampZoom(saved.zoom));
     if (at !== null) pendingPresentExit.current = at;
   };
@@ -810,7 +911,7 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
     // Room for the bar at the bottom (and as much at the top, so the page stays centred).
     const z = fitZoom(page, widest, base, { w: viewport.w, h: viewport.h - 2 * PRESENT_BAR_ROOM });
     if (Math.abs(z - zoom) > 1e-3) {
-      setLiveScale(1);
+      cancelLiveZoom();
       setZoom(z);
       return;
     }
@@ -1287,7 +1388,12 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
             }}
           >
             <GestureDetector gesture={pinch}>
-              <ScrollView horizontal scrollEnabled={contentW > viewport.w + 1} contentContainerStyle={{ width: contentW }} showsHorizontalScrollIndicator={contentW > viewport.w + 1}>
+              <ScrollView
+                ref={hScroll}
+                horizontal
+                scrollEventThrottle={32}
+                onScroll={(e: NativeSyntheticEvent<NativeScrollEvent>) => void (scrollXRef.current = e.nativeEvent.contentOffset.x)}
+                scrollEnabled={contentW > viewport.w + 1} contentContainerStyle={{ width: contentW }} showsHorizontalScrollIndicator={contentW > viewport.w + 1}>
                 <ScrollView
                   ref={vScroll}
                   indicatorStyle={indicatorStyleFor(scheme)}
@@ -1299,7 +1405,14 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
                     if (viewKey(slotsRef.current, y, viewportRef.current.h) !== shownKey.current) setScrollY(y);
                   }}
                 >
-                  <View style={{ width: contentW, height: totalH, transform: liveScale !== 1 ? [{ scale: liveScale }] : undefined, transformOrigin: 'top center' }}>
+                  <Animated.View
+                    style={{
+                      width: contentW,
+                      height: totalH,
+                      transform: liveOrigin ? [{ scale: live }] : undefined,
+                      transformOrigin: liveOrigin ? `${liveOrigin.x}px ${liveOrigin.y}px` : undefined,
+                    }}
+                  >
                     {slots.slice(winFirst, winLast + 1).map((slot, k) => {
                       const i = winFirst + k;
                       const info = pages[i]!;
@@ -1381,7 +1494,7 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
                         <Button label="Add page" icon="plus" size="sm" onPress={() => addPage()} />
                       </View>
                     ) : null}
-                  </View>
+                  </Animated.View>
                 </ScrollView>
               </ScrollView>
             </GestureDetector>
@@ -1392,7 +1505,7 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
                   pose={rulerPose}
                   view={viewport}
                   origin={areaOrigin}
-                  pxPerMm={(slots[current] && pages[current] ? (slots[current]!.width * liveScale) / pages[current]!.size.w : 1) * UNITS_PER_MM}
+                  pxPerMm={(slots[current] && pages[current] ? ((slots[current]!.width * (liveZoom ?? zoom)) / zoom) / pages[current]!.size.w : 1) * UNITS_PER_MM}
                   input={input}
                   onChange={setRulerPose}
                   onLive={(p) => {
@@ -1444,7 +1557,7 @@ export function EditorScreen({ notebookId }: { notebookId: string }) {
                 onTool={setTool}
                 onChange={changeTools}
                 onImage={insertImage}
-                zoom={zoom * liveScale}
+                zoom={liveZoom ?? zoom}
                 onZoom={(d) => zoomSoon(stepZoom(zoomTarget.current ?? zoom, d), 250)}
                 onZoomReset={() => zoomSoon(1, 0)}
                 leading={phone ? undoRedo : undefined}
