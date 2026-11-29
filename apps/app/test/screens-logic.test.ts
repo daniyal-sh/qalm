@@ -6,10 +6,12 @@ import { aiScope, grantSummary, getAiOverview, updateGrant } from '../src/api/ai
 import { extractMagicToken } from '../src/auth/magicLink';
 import { filterFor, filterRows, rowsInView, threadRows } from '../src/editor/CommentsPanel.logic';
 import {
-  anchoredScroll,
+  anchoredScrollXY,
   clampZoom,
   commentAnchors,
   contentHeight,
+  contentWidth,
+  mapAcrossLayouts,
   currentPageIndex,
   hitAnchor,
   layoutPages,
@@ -109,9 +111,33 @@ describe('editor view maths', () => {
     expect(pdfBucketWidth(500, 500, 2)).toBe(1000);
   });
 
-  it('keeps the viewport centre when zooming', () => {
-    expect(anchoredScroll(100, 200, 1, 2)).toBe(300);
-    expect(anchoredScroll(0, 200, 2, 1)).toBe(0);
+  it('keeps the same page point under the anchor when zooming, deep into a long PDF', () => {
+    const pages = Array.from({ length: 200 }, (_, i) => ({ id: `p${i}`, size: { w: 595, h: 842 } }));
+    const at1 = layoutPages(pages, 600, 1, 44, 96);
+    const at2 = layoutPages(pages, 600, 2, 44, 96);
+    const view = { x: 400, y: 300 };
+    // the middle of page 150 sits under the viewport point
+    const p = at1[150]!;
+    const point = { x: contentWidth(800, at1) / 2, y: p.top + p.height / 2 };
+    const s = anchoredScrollXY({ slots: at1, contentW: contentWidth(800, at1) }, { slots: at2, contentW: contentWidth(800, at2) }, point, view);
+    const q = at2[150]!;
+    expect(Math.abs(s.y + view.y - (q.top + q.height / 2))).toBeLessThanOrEqual(1);
+    expect(currentPageIndex(at2, s.y, 600)).toBe(150);
+    // horizontally: still the page's middle
+    expect(Math.abs(s.x + view.x - contentWidth(800, at2) / 2)).toBeLessThanOrEqual(1);
+    // and back out again lands where it started
+    const back = anchoredScrollXY({ slots: at2, contentW: contentWidth(800, at2) }, { slots: at1, contentW: contentWidth(800, at1) }, { x: s.x + view.x, y: s.y + view.y }, view);
+    expect(Math.abs(back.y + view.y - point.y)).toBeLessThanOrEqual(1);
+  });
+
+  it('maps gaps and the top padding by px, not by the zoom', () => {
+    const pages = [{ id: 'a', size: { w: 100, h: 100 } }, { id: 'b', size: { w: 100, h: 100 } }];
+    const a = layoutPages(pages, 100, 1, 20, 50); // tops 50, 170
+    const b = layoutPages(pages, 100, 2, 20, 50); // tops 50, 270
+    expect(mapAcrossLayouts(a, b, 10)).toBe(10); // padding
+    expect(mapAcrossLayouts(a, b, 100)).toBe(150); // half way down page a
+    expect(mapAcrossLayouts(a, b, 160)).toBe(260); // 10 px into the gap below page a
+    expect(mapAcrossLayouts(a, b, 220)).toBe(370); // half way down page b
   });
 
   it('switches to the eraser and back on the pen button', () => {
