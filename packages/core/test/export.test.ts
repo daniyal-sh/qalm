@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { PDFDict, PDFDocument, PDFName, rgb } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, decodePDFRawStream, rgb, type PDFPage, type PDFRawStream } from 'pdf-lib';
 import { Notebook, Page, exportPdf, packQalm, renderPageSvg, unpackQalm } from '../src';
 import { figtreeBytes } from '../src/export/pdf';
-import { newNotebook, stroke } from './helpers';
+import { newNotebook, pts, stroke } from './helpers';
 
 declare const atob: (s: string) => string;
 declare const process: { getBuiltinModule(m: 'node:fs'): { readFileSync(path: string): Uint8Array } };
@@ -75,6 +75,57 @@ describe('exportPdf', () => {
     expect(out.getPage(1).getSize()).toEqual({ width: 612, height: 792 });
     expect(loads.sort()).toEqual(['pdf1', 'png1']);
     expect(out.getTitle()).toBe('Calculus');
+  });
+
+  /** Path operators of a PDF page's content, as [operator, operands]. */
+  const pathOps = (page: PDFPage): [string, number[]][] => {
+    const c = page.node.Contents();
+    const streams = c instanceof PDFArray ? c.asArray().map((r) => page.doc.context.lookup(r)) : [c];
+    const text = streams.map((s) => Array.from(decodePDFRawStream(s as PDFRawStream).decode(), (c) => String.fromCharCode(c)).join('')).join('\n');
+    const ops: [string, number[]][] = [];
+    let nums: number[] = [];
+    for (const tok of text.split(/\s+/)) {
+      if (/^-?[\d.]+$/.test(tok)) nums.push(Number(tok));
+      else if (tok) {
+        if (/^[mlcvyh]$/.test(tok)) ops.push([tok, nums]);
+        nums = [];
+      }
+    }
+    return ops;
+  };
+
+  it('smooth quadratic chains (T), as ink outlines and maths glyphs use, draw as their exact curves', async () => {
+    // pdf-lib 1.17.1 re-reflected each T's control point (chains fanned out into streaks) and drew quadratics as `v`.
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([100, 100]);
+    page.drawSvgPath('M0,0 Q10,10 20,0 T40,0 T60,0', { x: 0, y: 100, color: rgb(0, 0, 0), borderWidth: 0 });
+    const out = await PDFDocument.load(await doc.save());
+    const curves = pathOps(out.getPage(0)).filter(([op]) => op !== 'm' && op !== 'h');
+    expect(curves.map(([op]) => op)).toEqual(['c', 'c', 'c']);
+    // Controls 2/3 of the way to the quadratic's control: (10,10), then the reflections (30,-10) and (50,10).
+    const expected = [
+      [20 / 3, 20 / 3, 40 / 3, 20 / 3, 20, 0],
+      [20 + 20 / 3, -20 / 3, 40 - 20 / 3, -20 / 3, 40, 0],
+      [40 + 20 / 3, 20 / 3, 60 - 20 / 3, 20 / 3, 60, 0],
+    ];
+    curves.forEach(([, n], i) => n.forEach((v, j) => expect(v).toBeCloseTo(expected[i]![j]!, 2)));
+  });
+
+  it('ink stays on its stroke: no outline curve strays outside the stroke', async () => {
+    const nb = newNotebook();
+    const page = new Page(new Y.Doc());
+    const ring: [number, number][] = Array.from({ length: 25 }, (_, i) => [300 + 60 * Math.cos(i / 4), 400 + 60 * Math.sin(i / 4)]);
+    page.addItem(stroke('loop', 240, 340, 360, 460, { points: pts(...ring), width: 2.8 }));
+    const out = await PDFDocument.load(await exportPdf(nb, async () => page, async () => new Uint8Array()));
+    const curves = pathOps(out.getPage(0)).filter(([op]) => op === 'c' || op === 'v');
+    expect(curves.length).toBeGreaterThan(50);
+    expect(curves.every(([op]) => op === 'c')).toBe(true);
+    for (const [, n] of curves) {
+      for (let j = 0; j < n.length; j += 2) {
+        // SVG coordinates (drawSvgPath flips y itself): within the ring's 60-unit radius, plus the pen's width.
+        expect(Math.hypot(n[j]! - 300, n[j + 1]! - 400)).toBeLessThan(64);
+      }
+    }
   });
 
   /** BaseFont names of the fonts in a PDF. */
