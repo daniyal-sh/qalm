@@ -1,0 +1,212 @@
+diff --git a/cjs/api/svgPath.js b/cjs/api/svgPath.js
+index 1354e06fd184031c852e70e578aa0a81a1527de0..1365e8ca242d5fbc058e34acdfb8267d49fea2d8 100644
+--- a/cjs/api/svgPath.js
++++ b/cjs/api/svgPath.js
+@@ -6,6 +6,10 @@
+ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.svgPathToOperators = void 0;
+ var operators_1 = require("./operators");
++// qalm patch: a quadratic from (x0, y0) through control (x1, y1) to (x2, y2), as its exact cubic.
++function qalmQuadTo(x0, y0, x1, y1, x2, y2) {
++    return operators_1.appendBezierCurve(x0 + (2 / 3) * (x1 - x0), y0 + (2 / 3) * (y1 - y0), x2 + (2 / 3) * (x1 - x2), y2 + (2 / 3) * (y1 - y2), x2, y2);
++}
+ var cx = 0;
+ var cy = 0;
+ var px = 0;
+@@ -186,14 +190,15 @@ var runners = {
+         return cmd;
+     },
+     Q: function (a) {
++        var cmd = qalmQuadTo(cx, cy, a[0], a[1], a[2], a[3]);
+         px = a[0];
+         py = a[1];
+         cx = a[2];
+         cy = a[3];
+-        return operators_1.appendQuadraticCurve(a[0], a[1], cx, cy);
++        return cmd;
+     },
+     q: function (a) {
+-        var cmd = operators_1.appendQuadraticCurve(a[0] + cx, a[1] + cy, a[2] + cx, a[3] + cy);
++        var cmd = qalmQuadTo(cx, cy, cx + a[0], cy + a[1], cx + a[2], cy + a[3]);
+         px = cx + a[0];
+         py = cy + a[1];
+         cx += a[2];
+@@ -209,9 +214,7 @@ var runners = {
+             px = cx - (px - cx);
+             py = cy - (py - cy);
+         }
+-        var cmd = operators_1.appendQuadraticCurve(px, py, a[0], a[1]);
+-        px = cx - (px - cx);
+-        py = cy - (py - cy);
++        var cmd = qalmQuadTo(cx, cy, px, py, a[0], a[1]);
+         cx = a[0];
+         cy = a[1];
+         return cmd;
+@@ -225,7 +228,7 @@ var runners = {
+             px = cx - (px - cx);
+             py = cy - (py - cy);
+         }
+-        var cmd = operators_1.appendQuadraticCurve(px, py, cx + a[0], cy + a[1]);
++        var cmd = qalmQuadTo(cx, cy, px, py, cx + a[0], cy + a[1]);
+         cx += a[0];
+         cy += a[1];
+         return cmd;
+diff --git a/dist/pdf-lib.esm.js b/dist/pdf-lib.esm.js
+index b1cdfd577d95681a593bbb474c3f9ea6eee5bbf4..b461f04504bce99aad80a10f5a7dcea3f5eb8bc8 100644
+--- a/dist/pdf-lib.esm.js
++++ b/dist/pdf-lib.esm.js
+@@ -30641,6 +30641,10 @@ var colorToComponents = function (color) {
+ };
+ 
+ // Originated from pdfkit Copyright (c) 2014 Devon Govett
++// qalm patch: a quadratic from (x0, y0) through control (x1, y1) to (x2, y2), as its exact cubic.
++function qalmQuadTo(x0, y0, x1, y1, x2, y2) {
++    return appendBezierCurve(x0 + (2 / 3) * (x1 - x0), y0 + (2 / 3) * (y1 - y0), x2 + (2 / 3) * (x1 - x2), y2 + (2 / 3) * (y1 - y2), x2, y2);
++}
+ var cx = 0;
+ var cy = 0;
+ var px = 0;
+@@ -30821,14 +30825,15 @@ var runners = {
+         return cmd;
+     },
+     Q: function (a) {
++        var cmd = qalmQuadTo(cx, cy, a[0], a[1], a[2], a[3]);
+         px = a[0];
+         py = a[1];
+         cx = a[2];
+         cy = a[3];
+-        return appendQuadraticCurve(a[0], a[1], cx, cy);
++        return cmd;
+     },
+     q: function (a) {
+-        var cmd = appendQuadraticCurve(a[0] + cx, a[1] + cy, a[2] + cx, a[3] + cy);
++        var cmd = qalmQuadTo(cx, cy, cx + a[0], cy + a[1], cx + a[2], cy + a[3]);
+         px = cx + a[0];
+         py = cy + a[1];
+         cx += a[2];
+@@ -30844,9 +30849,7 @@ var runners = {
+             px = cx - (px - cx);
+             py = cy - (py - cy);
+         }
+-        var cmd = appendQuadraticCurve(px, py, a[0], a[1]);
+-        px = cx - (px - cx);
+-        py = cy - (py - cy);
++        var cmd = qalmQuadTo(cx, cy, px, py, a[0], a[1]);
+         cx = a[0];
+         cy = a[1];
+         return cmd;
+@@ -30860,7 +30863,7 @@ var runners = {
+             px = cx - (px - cx);
+             py = cy - (py - cy);
+         }
+-        var cmd = appendQuadraticCurve(px, py, cx + a[0], cy + a[1]);
++        var cmd = qalmQuadTo(cx, cy, px, py, cx + a[0], cy + a[1]);
+         cx += a[0];
+         cy += a[1];
+         return cmd;
+diff --git a/dist/pdf-lib.js b/dist/pdf-lib.js
+index 539d67425cadc213b6f36c6bba2e422c7bbc33c3..4eed394d1d39395989be814e078d91079db47074 100644
+--- a/dist/pdf-lib.js
++++ b/dist/pdf-lib.js
+@@ -30622,6 +30622,10 @@
+     };
+ 
+     // Originated from pdfkit Copyright (c) 2014 Devon Govett
++    // qalm patch: a quadratic from (x0, y0) through control (x1, y1) to (x2, y2), as its exact cubic.
++    function qalmQuadTo(x0, y0, x1, y1, x2, y2) {
++        return appendBezierCurve(x0 + (2 / 3) * (x1 - x0), y0 + (2 / 3) * (y1 - y0), x2 + (2 / 3) * (x1 - x2), y2 + (2 / 3) * (y1 - y2), x2, y2);
++    }
+     var cx = 0;
+     var cy = 0;
+     var px = 0;
+@@ -30802,14 +30806,15 @@
+             return cmd;
+         },
+         Q: function (a) {
++            var cmd = qalmQuadTo(cx, cy, a[0], a[1], a[2], a[3]);
+             px = a[0];
+             py = a[1];
+             cx = a[2];
+             cy = a[3];
+-            return appendQuadraticCurve(a[0], a[1], cx, cy);
++            return cmd;
+         },
+         q: function (a) {
+-            var cmd = appendQuadraticCurve(a[0] + cx, a[1] + cy, a[2] + cx, a[3] + cy);
++            var cmd = qalmQuadTo(cx, cy, cx + a[0], cy + a[1], cx + a[2], cy + a[3]);
+             px = cx + a[0];
+             py = cy + a[1];
+             cx += a[2];
+@@ -30825,9 +30830,7 @@
+                 px = cx - (px - cx);
+                 py = cy - (py - cy);
+             }
+-            var cmd = appendQuadraticCurve(px, py, a[0], a[1]);
+-            px = cx - (px - cx);
+-            py = cy - (py - cy);
++            var cmd = qalmQuadTo(cx, cy, px, py, a[0], a[1]);
+             cx = a[0];
+             cy = a[1];
+             return cmd;
+@@ -30841,7 +30844,7 @@
+                 px = cx - (px - cx);
+                 py = cy - (py - cy);
+             }
+-            var cmd = appendQuadraticCurve(px, py, cx + a[0], cy + a[1]);
++            var cmd = qalmQuadTo(cx, cy, px, py, cx + a[0], cy + a[1]);
+             cx += a[0];
+             cy += a[1];
+             return cmd;
+diff --git a/es/api/svgPath.js b/es/api/svgPath.js
+index 287ac5b358a0bc5c5903df8b5df3689481cf0f7d..98597cf022ff2557d7443a3d60eb2ea68633645a 100644
+--- a/es/api/svgPath.js
++++ b/es/api/svgPath.js
+@@ -3,6 +3,10 @@
+ // MIT LICENSE
+ // Updated for pdf-lib & TypeScript by Jeremy Messenger
+ import { appendBezierCurve, appendQuadraticCurve, closePath, lineTo, moveTo, } from "./operators";
++// qalm patch: a quadratic from (x0, y0) through control (x1, y1) to (x2, y2), as its exact cubic.
++function qalmQuadTo(x0, y0, x1, y1, x2, y2) {
++    return appendBezierCurve(x0 + (2 / 3) * (x1 - x0), y0 + (2 / 3) * (y1 - y0), x2 + (2 / 3) * (x1 - x2), y2 + (2 / 3) * (y1 - y2), x2, y2);
++}
+ var cx = 0;
+ var cy = 0;
+ var px = 0;
+@@ -183,14 +187,15 @@ var runners = {
+         return cmd;
+     },
+     Q: function (a) {
++        var cmd = qalmQuadTo(cx, cy, a[0], a[1], a[2], a[3]);
+         px = a[0];
+         py = a[1];
+         cx = a[2];
+         cy = a[3];
+-        return appendQuadraticCurve(a[0], a[1], cx, cy);
++        return cmd;
+     },
+     q: function (a) {
+-        var cmd = appendQuadraticCurve(a[0] + cx, a[1] + cy, a[2] + cx, a[3] + cy);
++        var cmd = qalmQuadTo(cx, cy, cx + a[0], cy + a[1], cx + a[2], cy + a[3]);
+         px = cx + a[0];
+         py = cy + a[1];
+         cx += a[2];
+@@ -206,9 +211,7 @@ var runners = {
+             px = cx - (px - cx);
+             py = cy - (py - cy);
+         }
+-        var cmd = appendQuadraticCurve(px, py, a[0], a[1]);
+-        px = cx - (px - cx);
+-        py = cy - (py - cy);
++        var cmd = qalmQuadTo(cx, cy, px, py, a[0], a[1]);
+         cx = a[0];
+         cy = a[1];
+         return cmd;
+@@ -222,7 +225,7 @@ var runners = {
+             px = cx - (px - cx);
+             py = cy - (py - cy);
+         }
+-        var cmd = appendQuadraticCurve(px, py, cx + a[0], cy + a[1]);
++        var cmd = qalmQuadTo(cx, cy, px, py, cx + a[0], cy + a[1]);
+         cx += a[0];
+         cy += a[1];
+         return cmd;

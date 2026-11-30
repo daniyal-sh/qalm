@@ -171,6 +171,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  pdf-lib@1.17.1: 9ff97da3140c22563f55b4e14842b6d3c4f0e61fd4d166efe8b389500dfbe1cb
+
 importers:
 
   .: {}
@@ -248,7 +251,7 @@ importers:
         version: 0.2.120
       pdf-lib:
         specifier: ^1.17.1
-        version: 1.17.1
+        version: 1.17.1(patch_hash=9ff97da3140c22563f55b4e14842b6d3c4f0e61fd4d166efe8b389500dfbe1cb)
       qalm-ink:
         specifier: workspace:*
         version: link:../../modules/qalm-ink
@@ -455,7 +458,7 @@ importers:
         version: 3.2.2
       pdf-lib:
         specifier: ^1.17.1
-        version: 1.17.1
+        version: 1.17.1(patch_hash=9ff97da3140c22563f55b4e14842b6d3c4f0e61fd4d166efe8b389500dfbe1cb)
       perfect-freehand:
         specifier: ^1.2.3
         version: 1.2.3
@@ -9339,7 +9342,7 @@ snapshots:
 
   pathe@2.0.3: {}
 
-  pdf-lib@1.17.1:
+  pdf-lib@1.17.1(patch_hash=9ff97da3140c22563f55b4e14842b6d3c4f0e61fd4d166efe8b389500dfbe1cb):
     dependencies:
       '@pdf-lib/standard-fonts': 1.0.0
       '@pdf-lib/upng': 1.0.1
