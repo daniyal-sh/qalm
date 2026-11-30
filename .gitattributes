@@ -1,0 +1,2 @@
+# pnpm applies these byte for byte: keep LF on every checkout.
+patches/*.patch text eol=lf
